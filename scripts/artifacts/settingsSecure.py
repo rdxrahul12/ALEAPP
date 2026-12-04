@@ -14,7 +14,9 @@ __artifacts_v2__ = {
                  "address still go to the device information. Name and Value are as read: if the file needs the "
                  "reader's repair pass, control characters are removed first, and a setting with no value "
                  "attribute (a null value, or one kept only under valueBase64) gives a blank Value. A plain XML file that still does not parse is read one "
-                 "setting element at a time, up to the closing settings tag. An element that does not parse "
+                 "setting element at a time, up to the closing settings tag. A file the reader wraps in one "
+                 "root, or an ABX file decoded in multi-root mode, gives its first settings element, so a "
+                 "setting element after the closing settings tag gives no row. An element that does not parse "
                  "because an attribute value holds unescaped double quotes is cut at the attribute names, in "
                  "the order AOSP's SettingsState.writeSingleSetting writes them (id, name, value or valueBase64, "
                  "package, defaultValue or defaultValueBase64, defaultSysSet, tag or tagBase64, "
@@ -74,6 +76,22 @@ INVALID_XML_CHARS = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f]')
 BARE_AMPERSAND = re.compile(r'&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9A-Fa-f]+);)')
 
 
+def _first_settings_element(root):
+    '''Return the first settings element under *root*, or *root* when it holds none.
+
+    The repair pass wraps a rootless file in one ``<root>`` element, and an ABX file is
+    decoded in multi-root mode, so every top-level element sits under a synthetic root.
+    A setting element after the closing ``</settings>`` tag is then a sibling of the real
+    block, and a caller walking ``root.iter('setting')`` would report it as a live setting.
+    Hand those callers the settings element itself; a file already rooted at settings, or
+    one with no settings element at all, is returned unchanged.
+    '''
+    if root.tag == 'settings':
+        return root
+    settings = root.find('settings')
+    return settings if settings is not None else root
+
+
 def parse_settings_root(file_found, artifact_label='settingsSecure'):
     '''Return the XML root, tolerating ABX, Android-11 rootless files, and invalid XML tokens.
 
@@ -82,9 +100,11 @@ def parse_settings_root(file_found, artifact_label='settingsSecure'):
     "not well-formed (invalid token)". We recover by sanitizing the text; if it is
     still unparseable, a file with a settings element is read one setting element at a
     time, and any other file is skipped (None) rather than erroring the artifact.
+    A file the reader wrapped or decoded multi-root returns its first settings element,
+    so a setting element after the closing settings tag is never read.
     '''
     if (checkabx(file_found)):
-        return abxread(file_found, True).getroot()
+        return _first_settings_element(abxread(file_found, True).getroot())
     try:
         return ET.parse(file_found).getroot()
     except ET.ParseError:
@@ -96,7 +116,7 @@ def parse_settings_root(file_found, artifact_label='settingsSecure'):
         if '<root>' not in xml:
             xml = re.sub(r"(<\?xml[^>]+\?>)", r"\1<root>", xml) + "</root>"
         try:
-            return ET.fromstring(xml)
+            return _first_settings_element(ET.fromstring(xml))
         except ET.ParseError as ex:
             root = _settings_one_at_a_time(xml, file_found, artifact_label)
             if root is None:
